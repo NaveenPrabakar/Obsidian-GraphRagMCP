@@ -1,0 +1,14 @@
+# Use with Neo4j Aura (cloud). No local Neo4j container.
+#   docker compose -f docker-compose.aura.yml up --build -d
+services:
+  mcp:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      VAULT_PATH: /vault
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?set OPENAI_API_KEY in .env or your shell}
+    volumes:
+      - ${VAULT_DIR:?set VAULT_DIR in .env}:/vault:ro
+    ports:
+      - "${MCP_PORT:-8000}:8000"

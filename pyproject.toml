@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vault-graph-mcp"
+version = "0.1.0"
+description = "MCP server that turns a Markdown/Obsidian vault into a Neo4j knowledge graph with hybrid GraphRAG retrieval"
+requires-python = ">=3.11"
+dependencies = [
+    "neo4j>=5.26",
+    "neo4j-graphrag[openai]>=1.9",
+    "fastmcp>=2.12",
+    "openai>=1.50",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+vault-graph-mcp = "vault_graph.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
