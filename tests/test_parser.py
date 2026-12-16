@@ -93,3 +93,34 @@ def test_helpers():
     assert normalize_key("Folder/Sub/Note.MD") == "note"
     assert chunk_id_for("Folder/My Note.md") == "my note::0"
     assert chunk_id_for("My Note::3") == "my note::3"
+
+
+FRONTMATTER = """---
+tags: [Project, "#Ideas", project]
+aliases:
+  - Graph Notes
+  - GN
+---
+Body text.
+"""
+
+
+def test_frontmatter_tags_and_aliases():
+    note = parse_note(FRONTMATTER, "Graphs.md")
+    assert note.tags == ["ideas", "project"]
+    assert note.aliases == ["Graph Notes", "GN"]
+    assert note.alias_keys == ["gn", "graph notes"]
+    assert note.chunks[0].text == "Body text."
+
+
+def test_frontmatter_string_forms_and_bad_yaml():
+    a = parse_note("---\ntags: one, two\nalias: Solo\n---\nx", "A.md")
+    assert a.tags == ["one", "two"]
+    assert a.aliases == ["Solo"]
+    bad = parse_note("---\ntags: [unclosed\n---\nBody", "B.md")
+    assert bad.tags == [] and bad.chunks[0].text == "Body"
+
+
+def test_alias_equal_to_own_name_is_dropped():
+    note = parse_note("---\naliases: [Graphs]\n---\nx", "Graphs.md")
+    assert note.alias_keys == []

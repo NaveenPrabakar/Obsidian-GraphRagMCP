@@ -44,3 +44,12 @@ RETURN s.breadcrumb AS section LIMIT 25;
 
 // Node counts by label
 MATCH (n) RETURN labels(n) AS labels, count(*) AS total ORDER BY total DESC;
+
+// Tags with their note counts
+MATCH (n:Note) WHERE n.path IS NOT NULL
+UNWIND coalesce(n.tags, []) AS tag
+RETURN tag, count(*) AS notes ORDER BY notes DESC;
+
+// Notes that declare aliases
+MATCH (n:Note) WHERE size(coalesce(n.aliases, [])) > 0
+RETURN n.title AS note, n.aliases AS aliases;

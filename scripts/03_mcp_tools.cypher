@@ -6,8 +6,19 @@
 // ---- list_notes ----
 MATCH (n:Note) WHERE n.path IS NOT NULL
 RETURN n.title AS title, n.path AS path,
+       coalesce(n.tags, []) AS tags, coalesce(n.aliases, []) AS aliases,
        count { (n)-[:HAS_CHILD*]->(:Section) } AS sections
 ORDER BY toLower(n.title) LIMIT 50;
+
+// ---- list_tags ----
+MATCH (n:Note) WHERE n.path IS NOT NULL
+UNWIND coalesce(n.tags, []) AS tag
+RETURN tag, count(*) AS notes ORDER BY notes DESC, tag;
+
+// ---- notes_by_tag ($tag lowercase, without '#') ----
+MATCH (n:Note) WHERE n.path IS NOT NULL AND $tag IN coalesce(n.tags, [])
+RETURN n.title AS title, n.path AS path, n.tags AS tags
+ORDER BY toLower(n.title);
 
 // ---- get_note (note or section) ----
 MATCH (root:Chunk {id: $id})

@@ -18,8 +18,11 @@ from __future__ import annotations
 
 import hashlib
 import re
+from typing import Any
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
+
+import yaml
 
 HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
@@ -55,6 +58,15 @@ class ParsedNote:
     path: str
     content_hash: str
     chunks: list[Chunk]  # chunks[0] is the note root (level 0)
+    tags: list[str] = field(default_factory=list)
+    aliases: list[str] = field(default_factory=list)
+
+    @property
+    def alias_keys(self) -> list[str]:
+        keys = {normalize_key(a) for a in self.aliases}
+        keys.discard("")
+        keys.discard(self.key)
+        return sorted(keys)
 
 
 def normalize_key(name: str) -> str:
@@ -78,13 +90,48 @@ def content_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def strip_frontmatter(text: str) -> str:
+def split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
+    """Return (frontmatter dict, body). Invalid or missing frontmatter gives ({}, text)."""
     lines = text.split("\n")
     if lines and lines[0].strip() == "---":
         for i in range(1, len(lines)):
             if lines[i].strip() in ("---", "..."):
-                return "\n".join(lines[i + 1 :])
-    return text
+                body = "\n".join(lines[i + 1 :])
+                try:
+                    data = yaml.safe_load("\n".join(lines[1:i]))
+                except yaml.YAMLError:
+                    data = None
+                return (data if isinstance(data, dict) else {}), body
+    return {}, text
+
+
+def strip_frontmatter(text: str) -> str:
+    return split_frontmatter(text)[1]
+
+
+def _as_list(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = re.split(r"[,\n]", value) if ("," in value or "\n" in value) else value.split()
+    if isinstance(value, (list, tuple)):
+        return [str(v).strip() for v in value if str(v).strip()]
+    return [str(value).strip()]
+
+
+def frontmatter_tags(meta: dict[str, Any]) -> list[str]:
+    raw = meta.get("tags", meta.get("tag"))
+    tags = {t.lstrip("#").strip().lower() for t in _as_list(raw)}
+    tags.discard("")
+    return sorted(tags)
+
+
+def frontmatter_aliases(meta: dict[str, Any]) -> list[str]:
+    raw = meta.get("aliases", meta.get("alias"))
+    seen: dict[str, str] = {}
+    for alias in _as_list(raw):
+        seen.setdefault(alias.lower(), alias)
+    return list(seen.values())
 
 
 def extract_links(line: str) -> list[Link]:
@@ -121,7 +168,7 @@ def _add_unique(chunk: Chunk, links: list[Link]) -> None:
 def parse_note(raw: bytes | str, rel_path: str) -> ParsedNote:
     data = raw.encode("utf-8") if isinstance(raw, str) else raw
     text = data.decode("utf-8-sig", errors="replace").replace("\r\n", "\n")
-    body = strip_frontmatter(text)
+    meta, body = split_frontmatter(text)
 
     title = PurePosixPath(rel_path).stem
     key = normalize_key(title)
@@ -175,4 +222,12 @@ def parse_note(raw: bytes | str, rel_path: str) -> ParsedNote:
     for chunk, lines in zip(chunks, buffers):
         chunk.text = "\n".join(lines).strip()
 
-    return ParsedNote(key=key, title=title, path=rel_path, content_hash=content_hash(data), chunks=chunks)
+    return ParsedNote(
+        key=key,
+        title=title,
+        path=rel_path,
+        content_hash=content_hash(data),
+        chunks=chunks,
+        tags=frontmatter_tags(meta),
+        aliases=frontmatter_aliases(meta),
+    )

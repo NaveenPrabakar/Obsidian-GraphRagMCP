@@ -26,6 +26,7 @@ class Settings:
     mcp_transport: str
     mcp_host: str
     mcp_port: int
+    reindex_token: str | None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -47,4 +48,5 @@ class Settings:
             mcp_transport=os.getenv("MCP_TRANSPORT", "http"),
             mcp_host=os.getenv("MCP_HOST", "0.0.0.0"),
             mcp_port=int(os.getenv("MCP_PORT", "8000")),
+            reindex_token=os.getenv("REINDEX_TOKEN") or None,
         )

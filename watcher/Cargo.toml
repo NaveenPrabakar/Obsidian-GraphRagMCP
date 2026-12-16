@@ -1,0 +1,13 @@
+[package]
+name = "vault-watcher"
+version = "0.1.0"
+edition = "2021"
+description = "Watches an Obsidian vault and tells the GraphRAG MCP server to re-index when notes change"
+
+[dependencies]
+notify = "6"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true

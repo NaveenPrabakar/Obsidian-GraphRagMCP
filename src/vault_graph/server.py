@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastmcp import FastMCP
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 from vault_graph.config import Settings
 from vault_graph.embeddings import OpenAIEmbedder
@@ -34,6 +36,7 @@ class AppContext:
     embedder: OpenAIEmbedder
     retrieval: Retrieval
     ingest_lock: threading.Lock
+    rerun_requested: bool = False
 
 
 _ctx: AppContext | None = None
@@ -56,10 +59,17 @@ def _init_context() -> AppContext:
 
 
 def _run_ingest(ctx: AppContext, force: bool) -> dict[str, Any]:
+    """Run an ingest. If one is already running, ask it to go around once more when it finishes."""
     if not ctx.ingest_lock.acquire(blocking=False):
-        return {"status": "already_running"}
+        ctx.rerun_requested = True
+        return {"status": "queued"}
     try:
-        counts = ingest_vault(ctx.store, ctx.embedder, ctx.settings.vault_path, force=force)
+        while True:
+            ctx.rerun_requested = False
+            counts = ingest_vault(ctx.store, ctx.embedder, ctx.settings.vault_path, force=force)
+            if not ctx.rerun_requested:
+                break
+            force = False
         return {"status": "done", **counts, "graph": ctx.store.stats()}
     finally:
         ctx.ingest_lock.release()
@@ -90,6 +100,20 @@ async def list_notes(limit: int = 50) -> list[dict[str, Any]]:
     """List indexed notes (title, path, section count), alphabetically."""
     ctx = get_ctx()
     return await asyncio.to_thread(ctx.store.list_notes, _clamp(limit, 1, 500))
+
+
+@mcp.tool
+async def list_tags() -> list[dict[str, Any]]:
+    """List frontmatter tags in the vault with how many notes use each."""
+    ctx = get_ctx()
+    return await asyncio.to_thread(ctx.store.list_tags)
+
+
+@mcp.tool
+async def notes_by_tag(tag: str) -> list[dict[str, Any]]:
+    """List the notes that carry a frontmatter tag (case-insensitive, '#' optional)."""
+    ctx = get_ctx()
+    return await asyncio.to_thread(ctx.store.notes_by_tag, tag)
 
 
 @mcp.tool
@@ -157,6 +181,17 @@ async def reindex_vault(force: bool = False) -> dict[str, Any]:
     """Re-scan the vault. Only changed, new and deleted notes are processed unless force=True."""
     ctx = get_ctx()
     return await asyncio.to_thread(_run_ingest, ctx, force)
+
+
+@mcp.custom_route("/reindex", methods=["POST"])
+async def reindex_endpoint(request: Request) -> JSONResponse:
+    """Called by the file watcher after the vault changes. Only changed notes are processed."""
+    ctx = get_ctx()
+    token = ctx.settings.reindex_token
+    if token and request.headers.get("authorization") != f"Bearer {token}":
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    threading.Thread(target=_background_ingest, args=(ctx,), daemon=True).start()
+    return JSONResponse({"status": "accepted"}, status_code=202)
 
 
 def _background_ingest(ctx: AppContext) -> None:

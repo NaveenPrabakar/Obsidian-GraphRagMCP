@@ -119,10 +119,30 @@ class GraphStore:
             """
             MATCH (n:Note) WHERE n.path IS NOT NULL
             RETURN n.title AS title, n.path AS path,
+                   coalesce(n.tags, []) AS tags, coalesce(n.aliases, []) AS aliases,
                    count { (n)-[:HAS_CHILD*]->(:Section) } AS sections
             ORDER BY toLower(n.title) LIMIT $limit
             """,
             limit=limit,
+        )
+
+    def list_tags(self) -> list[dict[str, Any]]:
+        return self._read(
+            """
+            MATCH (n:Note) WHERE n.path IS NOT NULL
+            UNWIND coalesce(n.tags, []) AS tag
+            RETURN tag, count(*) AS notes ORDER BY notes DESC, tag
+            """
+        )
+
+    def notes_by_tag(self, tag: str) -> list[dict[str, Any]]:
+        return self._read(
+            """
+            MATCH (n:Note) WHERE n.path IS NOT NULL AND $tag IN coalesce(n.tags, [])
+            RETURN n.title AS title, n.path AS path, n.tags AS tags
+            ORDER BY toLower(n.title)
+            """,
+            tag=tag.lstrip("#").strip().lower(),
         )
 
     def get_note(self, identifier: str) -> dict[str, Any] | None:
@@ -209,7 +229,8 @@ def _write_note(tx: ManagedTransaction, note: ParsedNote, embeddings: list[list[
         MERGE (n:Note {key: $key})
         SET n:Chunk, n.id = $id, n.path = $path, n.title = $title, n.heading = $title,
             n.level = 0, n.order = 0, n.breadcrumb = $title, n.text = $text,
-            n.hash = $hash, n.stub = false, n.embedding = $embedding
+            n.hash = $hash, n.stub = false, n.embedding = $embedding,
+            n.tags = $tags, n.aliases = $aliases, n.alias_keys = $alias_keys
         WITH n
         OPTIONAL MATCH (n)-[:HAS_CHILD*]->(old:Section)
         DETACH DELETE old
@@ -221,7 +242,11 @@ def _write_note(tx: ManagedTransaction, note: ParsedNote, embeddings: list[list[
         text=root.text,
         hash=note.content_hash,
         embedding=embeddings[0],
+        tags=note.tags,
+        aliases=note.aliases,
+        alias_keys=note.alias_keys,
     ).consume()
+    _redirect_alias_stubs(tx, note)
     tx.run("MATCH (:Note {key: $key})-[r:LINKS_TO]->() DELETE r", key=note.key).consume()
 
     sections = [
@@ -270,13 +295,39 @@ def _write_note(tx: ManagedTransaction, note: ParsedNote, embeddings: list[list[
             """
             UNWIND $links AS l
             MATCH (src:Chunk {id: l.source})
-            MERGE (t:Note {key: l.target_key})
+            OPTIONAL MATCH (direct:Note {key: l.target_key}) WHERE direct.stub = false
+            OPTIONAL MATCH (a:Note) WHERE direct IS NULL AND l.target_key IN a.alias_keys
+            WITH src, l, coalesce(direct.key, a.key, l.target_key) AS target_key
+            MERGE (t:Note {key: target_key})
               ON CREATE SET t.title = l.target_title, t.stub = true
             MERGE (src)-[r:LINKS_TO]->(t)
             SET r.heading = l.heading, r.alias = l.alias
             """,
             links=links,
         ).consume()
+
+
+def _redirect_alias_stubs(tx: ManagedTransaction, note: ParsedNote) -> None:
+    """Links written before this note existed point at stubs named after its aliases; move them here."""
+    keys = note.alias_keys
+    if not keys:
+        return
+    tx.run(
+        """
+        UNWIND $alias_keys AS ak
+        MATCH (stub:Note {key: ak, stub: true})<-[r:LINKS_TO]-(src:Chunk)
+        MATCH (n:Note {key: $key})
+        MERGE (src)-[r2:LINKS_TO]->(n)
+        SET r2.heading = r.heading, r2.alias = r.alias
+        DELETE r
+        """,
+        alias_keys=keys,
+        key=note.key,
+    ).consume()
+    tx.run(
+        "MATCH (s:Note {stub: true}) WHERE s.key IN $alias_keys AND NOT EXISTS { (s)<-[:LINKS_TO]-() } DELETE s",
+        alias_keys=keys,
+    ).consume()
 
 
 def _delete_notes(tx: ManagedTransaction, paths: list[str]) -> None:
@@ -302,7 +353,8 @@ def _delete_notes(tx: ManagedTransaction, paths: list[str]) -> None:
         """
         MATCH (n:Note) WHERE n.path IN $paths
         REMOVE n:Chunk
-        REMOVE n.path, n.hash, n.text, n.embedding, n.id, n.heading, n.breadcrumb
+        REMOVE n.path, n.hash, n.text, n.embedding, n.id, n.heading, n.breadcrumb,
+               n.tags, n.aliases, n.alias_keys
         SET n.stub = true
         """,
         paths=paths,

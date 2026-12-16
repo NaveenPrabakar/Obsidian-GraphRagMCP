@@ -12,6 +12,7 @@ dependencies = [
     "neo4j-graphrag[openai]>=1.9",
     "fastmcp>=2.12",
     "openai>=1.50",
+    "pyyaml>=6",
 ]
 
 [project.optional-dependencies]
